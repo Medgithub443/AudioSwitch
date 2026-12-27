@@ -8,6 +8,7 @@
 #include <functiondiscoverykeys_devpkey.h>
 #include <propvarutil.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -279,7 +280,7 @@ static HFONT MakeFont(int pixelHeight, int weight, const wchar_t* face) {
 // ---------------------------------------------------------------------------
 // Config (config.json next to the .exe)
 // ---------------------------------------------------------------------------
-static void ConfigPath(WStr& out) {
+static void LegacyConfigPath(WStr& out) {
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     wchar_t* slash = wcsrchr(exe, L'\\');
@@ -288,6 +289,20 @@ static void ConfigPath(WStr& out) {
     if (slash) *(slash + 1) = 0; else exe[0] = 0;
     out.set(exe);
     out.cat(L"config.json");
+}
+
+// Per-user, always writable even when installed under Program Files (x86).
+static void ConfigPath(WStr& out) {
+    wchar_t appdata[MAX_PATH];
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr,
+                                   SHGFP_TYPE_CURRENT, appdata))) {
+        out.set(appdata);
+        out.cat(L"\\AudioSwitch");
+        CreateDirectoryW(out.c_str(), nullptr);
+        out.cat(L"\\config.json");
+    } else {
+        LegacyConfigPath(out);
+    }
 }
 
 static void AddJsonWstr(AStr& out, const wchar_t* w) {
@@ -338,15 +353,15 @@ static bool SaveConfig() {
     json.add(",\n  \"devices\": [");
     json.add(devices.b, devices.n);
     json.add("]\n}\n");
-    std::fwrite(json.b, 1, json.n, f);
+    size_t written = std::fwrite(json.b, 1, json.n, f);
+    bool ok = (written == json.n);
     std::fclose(f);
-    return true;
+    if (!ok) Balloon(L"Could not save settings. Check %APPDATA%\\AudioSwitch permissions.", NIIF_ERROR);
+    return ok;
 }
 
-static bool ReadConfig(AStr& out) {
-    WStr path;
-    ConfigPath(path);
-    FILE* f = _wfopen(path.c_str(), L"rb");
+static bool ReadConfigFrom(const wchar_t* path, AStr& out) {
+    FILE* f = _wfopen(path, L"rb");
     if (!f) return false;
     char buf[1024];
     size_t n;
@@ -362,7 +377,15 @@ static void LoadConfig() {
     g_devicesExpanded = true;
     g_selectedCount = 0;
     AStr text;
-    if (!ReadConfig(text)) {
+    WStr path;
+    ConfigPath(path);
+    bool migrated = false;
+    if (!ReadConfigFrom(path.c_str(), text)) {
+        WStr legacy;
+        LegacyConfigPath(legacy);
+        if (ReadConfigFrom(legacy.c_str(), text)) migrated = true;
+    }
+    if (text.n == 0) {
         SaveConfig();
         return;
     }
@@ -462,10 +485,8 @@ static void LoadConfig() {
             }
         }
     }
-    if (warn) {
-        SaveConfig(); // normalize bad/typo fields back to valid values
-        Balloon(L"config.json had invalid values; defaults were restored.", NIIF_WARNING);
-    }
+    if (warn || migrated) SaveConfig(); // normalize bad fields or persist migrated config
+    if (warn) Balloon(L"config.json had invalid values; defaults were restored.", NIIF_WARNING);
 }
 
 // ---------------------------------------------------------------------------

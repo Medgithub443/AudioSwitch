@@ -26,7 +26,6 @@ Name: "startup"; Description: "Launch AudioSwitch at Windows startup"
 
 [Files]
 Source: "AudioSwitch.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "config.json"; DestDir: "{app}"; Flags: onlyifdoesntexist
 
 [Icons]
 Name: "{autoprograms}\AudioSwitch"; Filename: "{app}\AudioSwitch.exe"
